@@ -1,0 +1,107 @@
+import asyncio
+import json
+import uuid
+from decimal import Decimal
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+
+from . import ws_protocol as wp
+from .permissions import PermissionEngine, PermissionRule
+from .query_loop import query_loop
+from .session import SessionState
+from .tool import ToolRegistry
+
+app = FastAPI(title="recon-agent")
+
+
+def _build_default_rules() -> list[PermissionRule]:
+    return [
+        PermissionRule(
+            tool_name="confirm_diff",
+            matcher=lambda inp, ctx: Decimal(str(inp.get("amount", 0))) >= Decimal("10000"),
+            decision="ask",
+            reason="单笔金额 >= 1 万元需主管二级审批 (PRD F5.2)",
+        ),
+        PermissionRule(
+            tool_name="batch_confirm",
+            matcher=lambda inp, ctx: True,
+            decision="ask",
+            reason="批量操作强制确认",
+        ),
+        PermissionRule(
+            tool_name="trigger_rerun",
+            matcher=lambda inp, ctx: True,
+            decision="ask",
+            reason="重跑会覆盖现有结果",
+        ),
+    ]
+
+
+def _build_registry() -> ToolRegistry:
+    # Phase 4 will replace this with the 9 real tools.
+    return ToolRegistry([])
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    await ws.accept()
+    session = SessionState(
+        session_id=str(uuid.uuid4()),
+        trace_id=str(uuid.uuid4()),
+        user={"id": "alice", "role": "accountant", "name": "Alice"},  # TODO: real auth
+    )
+    registry = _build_registry()
+    perm = PermissionEngine(rules=_build_default_rules())
+
+    pending_approvals: dict[str, asyncio.Future] = {}
+
+    async def ask_user(tool_use: dict, reason: str) -> bool:
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        tu_id = tool_use["id"]
+        pending_approvals[tu_id] = fut
+        await ws.send_json({
+            "type": wp.PERMISSION_REQUEST,
+            "tool": tool_use["name"],
+            "input": tool_use["input"],
+            "reason": reason,
+            "tool_use_id": tu_id,
+        })
+        try:
+            return await asyncio.wait_for(fut, timeout=300)
+        except asyncio.TimeoutError:
+            return False
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            msg = json.loads(raw)
+            if msg["type"] == wp.PERMISSION_RESPONSE:
+                tu_id = msg["tool_use_id"]
+                if tu_id in pending_approvals:
+                    pending_approvals.pop(tu_id).set_result(msg["approved"])
+                continue
+            if msg["type"] == wp.USER_MESSAGE:
+                async for ev in query_loop(
+                    msg["content"], session, registry, perm, ask_user,
+                ):
+                    if ev.get("type") == "text":
+                        await ws.send_json({"type": wp.ASSISTANT_CHUNK, "text": ev["text"]})
+                    elif ev.get("type") == "tool_use":
+                        await ws.send_json({
+                            "type": wp.TOOL_CALL,
+                            "tool": ev["name"],
+                            "input": ev["input"],
+                            "id": ev["id"],
+                        })
+                    elif ev.get("type") == "tool_result":
+                        await ws.send_json({"type": wp.TOOL_RESULT, **ev})
+                    elif ev.get("type") == "permission_request":
+                        pass  # already sent inside ask_user
+                await ws.send_json({"type": wp.TURN_END})
+    except WebSocketDisconnect:
+        return
