@@ -38,8 +38,21 @@ def _build_default_rules() -> list[PermissionRule]:
 
 
 def _build_registry() -> ToolRegistry:
-    # Phase 4 will replace this with the 9 real tools.
-    return ToolRegistry([])
+    from .tools.query_recon_summary import QueryReconSummaryTool
+    from .tools.query_diff_detail import QueryDiffDetailTool
+    from .tools.replay_match_path import ReplayMatchPathTool
+    from .tools.explain_diff import ExplainDiffTool
+    from .tools.query_history import QueryHistoryTool
+    from .tools.confirm_diff import ConfirmDiffTool
+    from .tools.reject_classification import RejectClassificationTool
+    from .tools.batch_confirm import BatchConfirmTool
+    from .tools.trigger_rerun import TriggerRerunTool
+    return ToolRegistry([
+        QueryReconSummaryTool(), QueryDiffDetailTool(),
+        ReplayMatchPathTool(), ExplainDiffTool(), QueryHistoryTool(),
+        ConfirmDiffTool(), RejectClassificationTool(),
+        BatchConfirmTool(), TriggerRerunTool(),
+    ])
 
 
 @app.get("/health")
