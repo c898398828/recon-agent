@@ -93,3 +93,30 @@ async def test_large_amount_triggers_ask():
     )
     assert perm.is_ask
     assert "主管" in perm.reason or "10000" in perm.reason or "万" in perm.reason
+
+
+@pytest.mark.asyncio
+async def test_llm_only_fallback_with_citation():
+    """100 vs 93.5 -- both joined but bypasses every rule, so classify must fall
+    through to the LLM (AMOUNT) branch and produce a non-null llm_citation."""
+    s0 = ReconState(
+        batch_id="it-llm-1",
+        trigger=TriggerInfo(
+            type="api",
+            user="test",
+            reason="",
+            csv_biz_path="tests/integration/fixtures/llm_only_fallback/biz.csv",
+            csv_fin_path="tests/integration/fixtures/llm_only_fallback/fin.csv",
+        ),
+    )
+    final = await run_pipeline(s0)
+    assert final.error is None
+
+    amounts = [c for c in final.classified if c.type.value == "AMOUNT"]
+    assert len(amounts) == 1, (
+        f"expected exactly 1 AMOUNT classification, got {len(final.classified)} "
+        f"classifications with types {[c.type.value for c in final.classified]}"
+    )
+    assert amounts[0].source == "llm"
+    assert amounts[0].llm_citation is not None
+    assert amounts[0].llm_citation  # not an empty dict
