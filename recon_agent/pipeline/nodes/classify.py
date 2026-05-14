@@ -1,6 +1,8 @@
 import asyncio
 from decimal import Decimal
 
+import polars as pl
+
 from recon_agent.pipeline.state import ReconState
 from recon_agent.shared.config import settings
 from recon_agent.shared.llm import get_llm
@@ -44,7 +46,11 @@ def _rule_classify(
     diff: Diff,
     known: set[str],
 ) -> ClassifiedDiff | None:
-    """Run all six pure-rule branches. Returns None if AMOUNT (LLM) fallback needed."""
+    """Run all six pure-rule branches. Returns None if AMOUNT (LLM) fallback needed.
+
+    Order is from most-specific structural signal to most-generic:
+    MISSING -> GRANULARITY -> CALIBER -> SUBJECT -> TIMING -> (None -> AMOUNT/LLM).
+    """
 
     # Rule 5: MISSING — one side empty
     if diff.fin_amount is None or diff.biz_amount is None:
@@ -57,25 +63,7 @@ def _rule_classify(
     if diff.biz_event_time and diff.fin_post_date:
         timing_days = (diff.fin_post_date - diff.biz_event_time.date()).days
 
-    # Rule 1: TIMING — equal amount + T+N tolerance
-    if (
-        diff.amount_equal
-        and timing_days is not None
-        and 0 <= timing_days <= settings.timing_tolerance_days
-    ):
-        return ClassifiedDiff(
-            recon_id=recon_id, diff=diff, type=DiffType.TIMING,
-            confidence=1.0, source="rule",
-        )
-
-    # Rule 2: CALIBER — tax inclusive vs exclusive
-    if abs(diff.biz_amount - diff.fin_amount * (1 + TAX_RATE)) < TOLERANCE:
-        return ClassifiedDiff(
-            recon_id=recon_id, diff=diff, type=DiffType.CALIBER,
-            confidence=0.95, source="rule",
-        )
-
-    # Rule 3: GRANULARITY — 1:N split
+    # Rule 3: GRANULARITY — 1:N split (specific structural signal; check before TIMING)
     if (
         diff.fin_count
         and diff.fin_count > 1
@@ -87,10 +75,30 @@ def _rule_classify(
             confidence=0.95, source="rule",
         )
 
-    # Rule 4: SUBJECT — subject_code not in mapping
-    if diff.subject_code and diff.subject_code not in known:
+    # Rule 2: CALIBER — tax inclusive vs exclusive
+    if abs(diff.biz_amount - diff.fin_amount * (1 + TAX_RATE)) < TOLERANCE:
+        return ClassifiedDiff(
+            recon_id=recon_id, diff=diff, type=DiffType.CALIBER,
+            confidence=0.95, source="rule",
+        )
+
+    # Rule 4: SUBJECT — subject_code not in mapping (check before TIMING so a
+    # subject mismatch isn't masked by date-equality on an otherwise matching pair).
+    # Skip when no map rules are configured (otherwise everything would be SUBJECT).
+    if known and diff.subject_code and diff.subject_code not in known:
         return ClassifiedDiff(
             recon_id=recon_id, diff=diff, type=DiffType.SUBJECT,
+            confidence=1.0, source="rule",
+        )
+
+    # Rule 1: TIMING — equal amount + T+N tolerance (days must actually differ)
+    if (
+        diff.amount_equal
+        and timing_days is not None
+        and 1 <= timing_days <= settings.timing_tolerance_days
+    ):
+        return ClassifiedDiff(
+            recon_id=recon_id, diff=diff, type=DiffType.TIMING,
             confidence=1.0, source="rule",
         )
 
@@ -172,36 +180,69 @@ async def classify_one_async(
         )
 
 
+def _to_decimal(v):
+    return Decimal(str(v)) if v is not None else None
+
+
+def _build_diff_from_joined_row(row: dict) -> Diff:
+    """Build a Diff from a row of biz_groups⋈fin_groups outer-join."""
+    biz_amount = row.get("biz_amount")
+    fin_amount = row.get("fin_amount")
+    biz_key = row.get("biz_key") or row.get("biz_key_fin")
+    fin_count = row.get("fin_count") or 0
+    entry_ids = row.get("entry_ids") or []
+    subject_code = row.get("subject_code")
+    if subject_code is not None:
+        subject_code = str(subject_code)
+    return Diff(
+        biz_key=biz_key,
+        entry_ids=list(entry_ids),
+        biz_amount=_to_decimal(biz_amount),
+        fin_amount=_to_decimal(fin_amount),
+        biz_event_time=row.get("biz_event_time"),
+        fin_post_date=row.get("fin_post_date"),
+        subject_code=subject_code,
+        fin_count=int(fin_count or 0),
+        fin_sum=_to_decimal(fin_amount) if fin_count and fin_count > 1 else None,
+    )
+
+
 async def classify(state: ReconState) -> ReconState:
-    """对所有 unmatched 跑归因。"""
+    """
+    Walk the full outer join of biz_groups⋈fin_groups and classify every pair.
+
+    A pair becomes a Diff iff any rule (TIMING/CALIBER/GRANULARITY/SUBJECT/MISSING/AMOUNT)
+    fires; otherwise it stays a clean match. Pairs that classify into a diff are removed
+    from `state.matches` so persist writes each biz_key exactly once.
+    """
     known = await _load_known_subject_codes()
     classified: list[ClassifiedDiff] = []
+    diff_keys: set[str] = set()
 
-    if state.unmatched_biz is not None:
-        for row in state.unmatched_biz.to_dicts():
-            biz_amount = row.get("biz_amount")
-            d = Diff(
-                biz_key=row["biz_key"],
-                biz_amount=Decimal(str(biz_amount)) if biz_amount is not None else None,
-                biz_event_time=row.get("biz_event_time"),
-            )
-            rid = f"r-{state.batch_id}-biz-{row['biz_key']}"
+    if state.biz_groups is not None and state.fin_groups is not None:
+        joined = state.biz_groups.join(
+            state.fin_groups, on="biz_key", how="full", suffix="_fin"
+        )
+        for row in joined.to_dicts():
+            d = _build_diff_from_joined_row(row)
+            if d.biz_key is None:
+                continue
+            ruled = _rule_classify("__probe__", d, known)
+            if ruled is None and d.biz_amount is not None and d.fin_amount is not None:
+                # Both sides present and pass all rule checks: only emit a diff
+                # if the amounts differ beyond tolerance (AMOUNT/LLM case).
+                if abs(d.biz_amount - d.fin_amount) <= TOLERANCE:
+                    continue
+            rid = f"r-{state.batch_id}-{d.biz_key}"
             classified.append(await classify_one_async(rid, d, known))
+            diff_keys.add(d.biz_key)
 
-    if state.unmatched_fin is not None:
-        for row in state.unmatched_fin.to_dicts():
-            fin_amount = row.get("fin_amount")
-            d = Diff(
-                biz_key=row["biz_key"],
-                fin_amount=Decimal(str(fin_amount)) if fin_amount is not None else None,
-                fin_post_date=row.get("fin_post_date"),
-                subject_code=row.get("subject_code"),
-                fin_count=row.get("fin_count", 1) or 1,
-            )
-            rid = f"r-{state.batch_id}-fin-{row['biz_key']}"
-            classified.append(await classify_one_async(rid, d, known))
+    # Filter matches so a biz_key never appears as both matched + diff.
+    filtered_matches = tuple(
+        m for m in state.matches if not any(k in diff_keys for k in m.biz_keys)
+    )
 
-    return state.replace(classified=tuple(classified))
+    return state.replace(matches=filtered_matches, classified=tuple(classified))
 
 
 async def _load_known_subject_codes() -> set[str]:
