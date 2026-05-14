@@ -20,6 +20,7 @@ dependencies = [
     "pydantic>=2.6",
     "pydantic-settings>=2.2",
     "structlog>=24.1",
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
