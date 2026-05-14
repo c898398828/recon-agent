@@ -120,3 +120,32 @@ async def test_llm_only_fallback_with_citation():
     assert amounts[0].source == "llm"
     assert amounts[0].llm_citation is not None
     assert amounts[0].llm_citation  # not an empty dict
+
+
+@pytest.mark.asyncio
+async def test_partial_failure_into_error_sink():
+    """biz.csv is missing the `currency` column. load -> ErrorInfo(node='load') ->
+    error_sink writes an audit_log row with action='pipeline_error'."""
+    s0 = ReconState(
+        batch_id="it-fail-1",
+        trigger=TriggerInfo(
+            type="api",
+            user="test",
+            reason="",
+            csv_biz_path="tests/integration/fixtures/partial_failure/biz.csv",
+            csv_fin_path="tests/integration/fixtures/partial_failure/fin.csv",
+        ),
+    )
+    final = await run_pipeline(s0)
+    assert final.error is not None
+    assert final.error.node == "load"
+
+    async with SessionLocal() as s:
+        audits = (
+            await s.execute(
+                select(AuditLog)
+                .where(AuditLog.trace_id == "it-fail-1")
+                .where(AuditLog.action == "pipeline_error")
+            )
+        ).scalars().all()
+        assert len(audits) >= 1
