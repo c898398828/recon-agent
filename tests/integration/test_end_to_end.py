@@ -54,3 +54,42 @@ async def test_mixed_six_diff_types():
     types_seen = {c.type.value for c in final.classified}
     expected = {"TIMING", "CALIBER", "GRANULARITY", "SUBJECT", "MISSING", "AMOUNT"}
     assert expected.issubset(types_seen), f"missing types: {expected - types_seen}"
+
+
+@pytest.mark.asyncio
+async def test_large_amount_triggers_ask():
+    """Run pipeline, then call PermissionEngine directly to verify the >= 10000
+    matcher fires `ask` for a confirm_diff intent."""
+    s0 = ReconState(
+        batch_id="it-large-1",
+        trigger=TriggerInfo(
+            type="api",
+            user="test",
+            reason="",
+            csv_biz_path="tests/integration/fixtures/large_amount_review/biz.csv",
+            csv_fin_path="tests/integration/fixtures/large_amount_review/fin.csv",
+        ),
+    )
+    await run_pipeline(s0)
+
+    async with SessionLocal() as s:
+        diff = (
+            await s.execute(
+                select(ReconResult)
+                .where(ReconResult.batch_id == "it-large-1")
+                .where(ReconResult.status == "diff")
+            )
+        ).scalars().first()
+    assert diff is not None, "expected a diff row for ORD-BIG"
+
+    from recon_agent.agent.app import _build_default_rules
+    from recon_agent.agent.permissions import PermissionEngine
+
+    eng = PermissionEngine(rules=_build_default_rules())
+    perm = eng.check(
+        "confirm_diff",
+        {"recon_id": diff.recon_id, "amount": 15000, "note": "ok"},
+        user={"id": "alice", "role": "accountant"},
+    )
+    assert perm.is_ask
+    assert "主管" in perm.reason or "10000" in perm.reason or "万" in perm.reason

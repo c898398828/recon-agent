@@ -1,0 +1,2 @@
+event_id,biz_key,event_type,amount,tax_amount,event_time,currency
+e1,ORD-BIG,confirm,15000.00,1950.00,2026-05-14T10:00:00Z,CNY
