@@ -17,6 +17,7 @@ dependencies = [
     "alembic>=1.13",
     "pgvector>=0.2.4",
     "anthropic>=0.21",
+    "openai>=1.30",
     "pydantic>=2.6",
     "pydantic-settings>=2.2",
     "structlog>=24.1",

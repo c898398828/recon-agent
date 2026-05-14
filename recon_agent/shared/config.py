@@ -6,7 +6,12 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str
-    anthropic_api_key: str = ""
+
+    # LLM 提供方配置：通过 LLM_PROTOCOL 选择 anthropic / openai 兼容端点
+    llm_protocol: str = "anthropic"
+    base_url: str = ""           # 自定义代理或第三方端点（OpenAI 兼容或 Anthropic 兼容）
+    secret_key: str = ""         # 自定义代理 API key；优先级高于 anthropic_api_key
+    anthropic_api_key: str = ""  # 仅在 protocol=anthropic 且未提供 secret_key 时使用
     llm_model: str = "claude-sonnet-4-6"
     llm_stub: bool = False
     log_level: str = "INFO"
