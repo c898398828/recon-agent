@@ -92,15 +92,33 @@ async def ws_endpoint(ws: WebSocket):
     try:
         while True:
             raw = await ws.receive_text()
-            msg = json.loads(raw)
-            if msg["type"] == wp.PERMISSION_RESPONSE:
-                tu_id = msg["tool_use_id"]
-                if tu_id in pending_approvals:
-                    pending_approvals.pop(tu_id).set_result(msg["approved"])
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                await ws.send_json({
+                    "type": "error",
+                    "message": (
+                        '需要 JSON 格式,例如 '
+                        '{"type": "user_message", "content": "你的问题"}'
+                    ),
+                })
                 continue
-            if msg["type"] == wp.USER_MESSAGE:
+            if not isinstance(msg, dict) or "type" not in msg:
+                await ws.send_json({
+                    "type": "error",
+                    "message": "消息缺少 type 字段",
+                })
+                continue
+            msg_type = msg["type"]
+            if msg_type == wp.PERMISSION_RESPONSE:
+                tu_id = msg.get("tool_use_id")
+                if tu_id in pending_approvals:
+                    pending_approvals.pop(tu_id).set_result(bool(msg.get("approved")))
+                continue
+            if msg_type == wp.USER_MESSAGE:
+                content = msg.get("content", "")
                 async for ev in query_loop(
-                    msg["content"], session, registry, perm, ask_user,
+                    content, session, registry, perm, ask_user,
                 ):
                     if ev.get("type") == "text":
                         await ws.send_json({"type": wp.ASSISTANT_CHUNK, "text": ev["text"]})
@@ -116,5 +134,10 @@ async def ws_endpoint(ws: WebSocket):
                     elif ev.get("type") == "permission_request":
                         pass  # already sent inside ask_user
                 await ws.send_json({"type": wp.TURN_END})
+                continue
+            await ws.send_json({
+                "type": "error",
+                "message": f"未知消息类型: {msg_type}",
+            })
     except WebSocketDisconnect:
         return
