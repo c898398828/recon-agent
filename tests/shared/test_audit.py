@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from recon_agent.shared.audit import AuditLogger
 from recon_agent.shared.db import SessionLocal
 from recon_agent.shared.orm import AuditLog
@@ -7,6 +7,10 @@ from recon_agent.shared.orm import AuditLog
 
 @pytest.mark.asyncio
 async def test_audit_writes_row():
+    # clean any leftover rows from previous runs (unique-ish trace_id per test)
+    async with SessionLocal() as s:
+        await s.execute(delete(AuditLog).where(AuditLog.trace_id == "trace-test-1"))
+        await s.commit()
     logger = AuditLogger()
     await logger.log(
         trace_id="trace-test-1", actor="user:alice",
