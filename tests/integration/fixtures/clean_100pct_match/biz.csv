@@ -1,0 +1,4 @@
+event_id,biz_key,event_type,amount,tax_amount,event_time,currency
+e1,ORD-001,confirm,100.00,13.00,2026-05-14T10:00:00Z,CNY
+e2,ORD-002,confirm,200.00,26.00,2026-05-14T10:01:00Z,CNY
+e3,ORD-003,confirm,300.00,39.00,2026-05-14T10:02:00Z,CNY

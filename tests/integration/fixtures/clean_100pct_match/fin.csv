@@ -1,0 +1,4 @@
+entry_id,biz_key,subject_code,debit,credit,post_date
+f1,ORD-001,6001,100.00,0,2026-05-14
+f2,ORD-002,6001,200.00,0,2026-05-14
+f3,ORD-003,6001,300.00,0,2026-05-14
