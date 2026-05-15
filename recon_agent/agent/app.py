@@ -87,8 +87,37 @@ async def ws_endpoint(ws: WebSocket):
         try:
             return await asyncio.wait_for(fut, timeout=300)
         except asyncio.TimeoutError:
+            pending_approvals.pop(tu_id, None)
             return False
 
+    async def process_user_message(content: str) -> None:
+        """跑一轮 query_loop 并把事件转发到 ws。在 background task 中执行,
+        这样主循环可以继续 receive 来处理 PERMISSION_RESPONSE。"""
+        try:
+            async for ev in query_loop(
+                content, session, registry, perm, ask_user,
+            ):
+                if ev.get("type") == "text":
+                    await ws.send_json({"type": wp.ASSISTANT_CHUNK, "text": ev["text"]})
+                elif ev.get("type") == "tool_use":
+                    await ws.send_json({
+                        "type": wp.TOOL_CALL,
+                        "tool": ev["name"],
+                        "input": ev["input"],
+                        "id": ev["id"],
+                    })
+                elif ev.get("type") == "tool_result":
+                    await ws.send_json({"type": wp.TOOL_RESULT, **ev})
+                elif ev.get("type") == "permission_request":
+                    pass  # already sent inside ask_user
+            await ws.send_json({"type": wp.TURN_END})
+        except Exception as e:  # noqa: BLE001
+            try:
+                await ws.send_json({"type": "error", "message": f"query_loop 失败: {e}"})
+            except Exception:  # noqa: BLE001
+                pass
+
+    current_task: asyncio.Task | None = None
     try:
         while True:
             raw = await ws.receive_text()
@@ -112,32 +141,30 @@ async def ws_endpoint(ws: WebSocket):
             msg_type = msg["type"]
             if msg_type == wp.PERMISSION_RESPONSE:
                 tu_id = msg.get("tool_use_id")
-                if tu_id in pending_approvals:
-                    pending_approvals.pop(tu_id).set_result(bool(msg.get("approved")))
+                fut = pending_approvals.pop(tu_id, None)
+                if fut is not None and not fut.done():
+                    fut.set_result(bool(msg.get("approved")))
                 continue
             if msg_type == wp.USER_MESSAGE:
+                # 简单串行:上一轮还在跑就拒绝新消息(避免 future 错乱)
+                if current_task is not None and not current_task.done():
+                    await ws.send_json({
+                        "type": "error",
+                        "message": "上一轮对话尚未完成,请等待 turn_end 后再发",
+                    })
+                    continue
                 content = msg.get("content", "")
-                async for ev in query_loop(
-                    content, session, registry, perm, ask_user,
-                ):
-                    if ev.get("type") == "text":
-                        await ws.send_json({"type": wp.ASSISTANT_CHUNK, "text": ev["text"]})
-                    elif ev.get("type") == "tool_use":
-                        await ws.send_json({
-                            "type": wp.TOOL_CALL,
-                            "tool": ev["name"],
-                            "input": ev["input"],
-                            "id": ev["id"],
-                        })
-                    elif ev.get("type") == "tool_result":
-                        await ws.send_json({"type": wp.TOOL_RESULT, **ev})
-                    elif ev.get("type") == "permission_request":
-                        pass  # already sent inside ask_user
-                await ws.send_json({"type": wp.TURN_END})
+                current_task = asyncio.create_task(process_user_message(content))
                 continue
             await ws.send_json({
                 "type": "error",
                 "message": f"未知消息类型: {msg_type}",
             })
     except WebSocketDisconnect:
+        if current_task is not None and not current_task.done():
+            current_task.cancel()
+        # 拒掉所有还在等的 ask_user future,避免泄漏
+        for fut in pending_approvals.values():
+            if not fut.done():
+                fut.cancel()
         return
