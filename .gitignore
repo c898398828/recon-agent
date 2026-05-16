@@ -14,3 +14,6 @@ dist/
 .DS_Store
 Thumbs.db
 .claude/
+
+# Brainstorming visual companion (mockups, session state)
+.superpowers/
