@@ -21,5 +21,8 @@ class Settings(BaseSettings):
     timing_tolerance_days: int = 3
     large_amount_threshold: Decimal = Decimal("10000")
 
+    jwt_secret: str = "dev-change-me"  # 生产换 32+ 字节随机串
+    jwt_ttl_hours: int = 8
+
 
 settings = Settings()
