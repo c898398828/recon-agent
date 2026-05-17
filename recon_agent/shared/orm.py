@@ -1,9 +1,11 @@
+import uuid
 from datetime import datetime, date
 from decimal import Decimal
 from sqlalchemy import (
     String, DateTime, Date, Numeric, JSON, Integer, Float, BigInteger, Boolean,
     ForeignKey, Index, func,
 )
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from pgvector.sqlalchemy import Vector
 
@@ -92,3 +94,28 @@ class DiffHistory(Base):
     diff_type: Mapped[str | None] = mapped_column(String, nullable=True)
     resolution: Mapped[str | None] = mapped_column(String, nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    role: Mapped[str] = mapped_column(String(20))  # 'accountant' | 'supervisor'
+    password_hash: Mapped[str] = mapped_column(String(255))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PendingApproval(Base):
+    __tablename__ = "pending_approvals"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    recon_id: Mapped[str | None] = mapped_column(String, ForeignKey("recon_result.recon_id"), nullable=True)
+    tool_name: Mapped[str] = mapped_column(String(50))
+    tool_input: Mapped[dict] = mapped_column(JSONB)
+    requested_by: Mapped[str] = mapped_column(String(50), ForeignKey("users.id"))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    reviewed_by: Mapped[str | None] = mapped_column(String(50), ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decision_note: Mapped[str | None] = mapped_column(String, nullable=True)
+    trace_id: Mapped[str] = mapped_column(String)
