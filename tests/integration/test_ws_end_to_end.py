@@ -171,25 +171,23 @@ def test_ws_message_invokes_tool_and_returns_assistant_text(seed_batch_with_diff
     assert "47" in assistant_chunk["text"]
 
 
-def test_ws_permission_ask_grants_via_response(seed_batch_with_diff):
-    """权限审批闭环:LLM 调 confirm_diff (amount=15000) → 服务端发 tool_call + permission_request → 客户端发 permission_response approved=true → 工具执行 → assistant 总结.
-
-    实际事件顺序:tool_call → permission_request → (await response) → tool_result → assistant_chunk → turn_end
-    (query_loop 先 stream LLM 输出产生 tool_call 事件,然后才到权限检查阶段产生 permission_request)
+def test_ws_permission_ask_creates_pending_and_returns_user_denied(seed_batch_with_diff):
+    """新异步行为:LLM 调大额 confirm_diff → 服务端写 pending_approvals + 发
+    permission_request(async_queue=true) → ask_user 立即 return False →
+    tool_result 带 error=user_denied → LLM 总结。
+    DB 中应能查到 pending_approvals 记录。
     """
     fake = FakeLLMClient(responses=[
-        # 第 1 轮:LLM 决定确认这笔 15000 元差异
         {"tool_use": {
-            "id": "tu-confirm-1",
+            "id": "tu-async-1",
             "name": "confirm_diff",
             "input": {
                 "recon_id": _E2E_DIFF_RECON_ID,
                 "amount": 15000,
-                "note": "已与业务核对,优惠券导致",
+                "note": "异步审批测试",
             },
         }},
-        # 第 2 轮:LLM 看到工具结果生成总结
-        {"text": "已确认 r-it-e2e-1-big 这条 15000 元差异,标记为 confirmed。"},
+        {"text": "操作已加入主管审批队列。"},
     ])
     reset_llm_for_test(fake)
 
@@ -197,79 +195,44 @@ def test_ws_permission_ask_grants_via_response(seed_batch_with_diff):
     with client.websocket_connect("/ws") as ws:
         ws.send_json({
             "type": "user_message",
-            "content": f"确认 {_E2E_DIFF_RECON_ID} 这条差异,金额 15000",
+            "content": "确认大额差异",
         })
-        # 排干到 permission_request — 路上应有 tool_call
-        pre_events = _drain_until(ws, "permission_request")
-        pre_types = [e["type"] for e in pre_events]
-        assert "tool_call" in pre_types, f"应在 permission_request 前看到 tool_call,实际: {pre_types}"
-        perm_req = pre_events[-1]
-        assert perm_req["tool"] == "confirm_diff"
-        assert "1 万元" in perm_req["reason"] or "10000" in perm_req["reason"] or "主管" in perm_req["reason"]
-        tu_id = perm_req["tool_use_id"]
+        events = _drain_until(ws, "turn_end")
 
-        # 客户端 approve
-        ws.send_json({
-            "type": "permission_response",
-            "tool_use_id": tu_id,
-            "approved": True,
-        })
+    types = [e["type"] for e in events]
+    # 应有:tool_call → permission_request (async_queue) → tool_result (error=user_denied) → assistant_chunk → turn_end
+    assert "tool_call" in types
+    perm_req = next(e for e in events if e["type"] == "permission_request")
+    assert perm_req.get("async_queue") is True
+    assert "approval_id" in perm_req
 
-        # 排干到 turn_end — 路上应有 tool_result + assistant_chunk
-        post_events = _drain_until(ws, "turn_end")
-
-    post_types = [e["type"] for e in post_events]
-    assert "tool_result" in post_types, f"approve 后应有 tool_result,实际: {post_types}"
-    assert "assistant_chunk" in post_types
-    tool_result = next(e for e in post_events if e["type"] == "tool_result")
-    # 工具成功执行,返回 confirmed 状态(DB 写入由 ConfirmDiffTool 的单测保证)
-    content = tool_result.get("content")
-    assert content is not None, f"approve 路径应有 content,实际: {tool_result}"
-    assert content.get("status") == "confirmed"
-    assert content.get("recon_id") == _E2E_DIFF_RECON_ID
-
-
-def test_ws_permission_ask_denied_does_not_execute_tool(seed_batch_with_diff):
-    """权限审批闭环 ─ 拒绝路径:主管拒绝后工具不执行,但仍走完轮次(tool_result with error + 第二轮 assistant 解释).
-
-    事件顺序:tool_call → permission_request → (deny) → tool_result(error=user_denied) → assistant_chunk → turn_end
-    """
-    fake = FakeLLMClient(responses=[
-        {"tool_use": {
-            "id": "tu-confirm-deny",
-            "name": "confirm_diff",
-            "input": {
-                "recon_id": _E2E_DIFF_RECON_ID,
-                "amount": 15000,
-                "note": "尝试确认",
-            },
-        }},
-        {"text": "审批未通过,差异保持原状。"},
-    ])
-    reset_llm_for_test(fake)
-
-    client = TestClient(app)
-    with client.websocket_connect("/ws") as ws:
-        ws.send_json({
-            "type": "user_message",
-            "content": "尝试确认大额差异",
-        })
-        pre_events = _drain_until(ws, "permission_request")
-        assert "tool_call" in [e["type"] for e in pre_events]
-        perm_req = pre_events[-1]
-        tu_id = perm_req["tool_use_id"]
-
-        # 拒绝
-        ws.send_json({
-            "type": "permission_response",
-            "tool_use_id": tu_id,
-            "approved": False,
-        })
-
-        post_events = _drain_until(ws, "turn_end")
-
-    # 工具被拒绝,tool_result 应携带 error
-    tool_results = [e for e in post_events if e["type"] == "tool_result"]
-    assert len(tool_results) == 1, f"deny 路径应有 1 条 tool_result,实际: {post_events}"
+    tool_results = [e for e in events if e["type"] == "tool_result"]
+    assert len(tool_results) == 1
     assert tool_results[0].get("error") == "user_denied"
-    # DB 状态没变 — 由 ConfirmDiffTool 单测保证(只 confirmed 路径才会改 status)
+
+    # 验证 DB 写入 pending_approval
+    import asyncio
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from recon_agent.shared.config import settings
+    from recon_agent.shared.orm import PendingApproval
+
+    async def _verify():
+        engine = create_async_engine(settings.database_url)
+        try:
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            async with factory() as s:
+                rows = (await s.execute(
+                    select(PendingApproval).where(PendingApproval.recon_id == _E2E_DIFF_RECON_ID)
+                )).scalars().all()
+                assert len(rows) >= 1
+                assert any(r.status == "pending" and r.tool_name == "confirm_diff" for r in rows)
+                # cleanup
+                for r in rows:
+                    await s.delete(r)
+                await s.commit()
+        finally:
+            await engine.dispose()
+    asyncio.run(_verify())
+
+
+# 旧的 deny 用例删除 — 异步模型下没有"会计端直接 deny",改由主管 REST 处理

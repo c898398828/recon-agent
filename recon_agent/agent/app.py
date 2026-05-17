@@ -83,21 +83,46 @@ async def ws_endpoint(ws: WebSocket):
     pending_approvals: dict[str, asyncio.Future] = {}
 
     async def ask_user(tool_use: dict, reason: str) -> bool:
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        """异步队列模型:写 pending_approvals + ws.send permission_request 通知 + 立即 return False。
+
+        旧行为 (5min 阻塞等 ws response) 已废弃 — 见
+        docs/superpowers/specs/2026-05-16-review-console-design.md §3.6。
+        """
+        import uuid as _uuid
+
+        from recon_agent.shared.db import SessionLocal
+        from recon_agent.shared.orm import PendingApproval
+
         tu_id = tool_use["id"]
-        pending_approvals[tu_id] = fut
+        recon_id = tool_use.get("input", {}).get("recon_id")
+
+        async with SessionLocal() as s:
+            pa = PendingApproval(
+                id=_uuid.uuid4(),
+                recon_id=recon_id,
+                tool_name=tool_use["name"],
+                tool_input=tool_use.get("input", {}),
+                requested_by=session.user["id"],
+                trace_id=session.trace_id,
+                status="pending",
+            )
+            s.add(pa)
+            await s.commit()
+            approval_id = str(pa.id)
+
+        # 通知 ws 客户端"已加入审批队列"
         await ws.send_json({
             "type": wp.PERMISSION_REQUEST,
             "tool": tool_use["name"],
             "input": tool_use["input"],
             "reason": reason,
             "tool_use_id": tu_id,
+            "approval_id": approval_id,  # 新字段:让 client 可以追踪
+            "async_queue": True,         # 新字段:client 知道这不会阻塞
         })
-        try:
-            return await asyncio.wait_for(fut, timeout=300)
-        except asyncio.TimeoutError:
-            pending_approvals.pop(tu_id, None)
-            return False
+
+        # 立即返回 False — 工具本轮不执行,主管异步处理
+        return False
 
     async def process_user_message(content: str) -> None:
         """跑一轮 query_loop 并把事件转发到 ws。在 background task 中执行,
@@ -149,10 +174,8 @@ async def ws_endpoint(ws: WebSocket):
                 continue
             msg_type = msg["type"]
             if msg_type == wp.PERMISSION_RESPONSE:
-                tu_id = msg.get("tool_use_id")
-                fut = pending_approvals.pop(tu_id, None)
-                if fut is not None and not fut.done():
-                    fut.set_result(bool(msg.get("approved")))
+                # 异步队列模型下,permission_response 通过 REST POST /api/approvals/{id}/decide
+                # 走,不再通过 ws。但旧 client 可能仍发 → 忽略不报错。
                 continue
             if msg_type == wp.USER_MESSAGE:
                 # 简单串行:上一轮还在跑就拒绝新消息(避免 future 错乱)
