@@ -8,6 +8,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from . import ws_protocol as wp
 from .permissions import PermissionEngine, PermissionRule
 from .query_loop import query_loop
+from .rest import approvals as rest_approvals
 from .rest import auth as rest_auth
 from .rest import batches as rest_batches
 from .rest import recon as rest_recon
@@ -19,6 +20,7 @@ app = FastAPI(title="recon-agent")
 app.include_router(rest_auth.router)
 app.include_router(rest_batches.router)
 app.include_router(rest_recon.router)
+app.include_router(rest_approvals.router)
 
 
 def _build_default_rules() -> list[PermissionRule]:
