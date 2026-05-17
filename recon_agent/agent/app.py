@@ -9,12 +9,14 @@ from . import ws_protocol as wp
 from .permissions import PermissionEngine, PermissionRule
 from .query_loop import query_loop
 from .rest import auth as rest_auth
+from .rest import batches as rest_batches
 from .session import SessionState
 from .tool import ToolRegistry
 
 app = FastAPI(title="recon-agent")
 
 app.include_router(rest_auth.router)
+app.include_router(rest_batches.router)
 
 
 def _build_default_rules() -> list[PermissionRule]:
