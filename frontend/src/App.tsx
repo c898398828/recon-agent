@@ -1,8 +1,26 @@
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Toaster } from 'sonner'
+import { useEffect } from 'react'
+import { useAuthStore } from '@/stores/auth-store'
+
+const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
 export default function App() {
+  const hydrate = useAuthStore((s) => s.hydrate)
+  useEffect(() => { void hydrate() }, [hydrate])
+
   return (
-    <div className="p-8">
-      <h1 className="text-2xl font-bold">Recon Console — 复核台</h1>
-      <p className="text-gray-600 mt-2">Phase 2 scaffolding OK</p>
-    </div>
+    <QueryClientProvider client={qc}>
+      <BrowserRouter>
+        <Toaster />
+        <Routes>
+          <Route path="/" element={<Navigate to="/dashboard" replace />} />
+          <Route path="/login" element={<div>Login Page (TODO Task 2.4)</div>} />
+          <Route path="/dashboard" element={<div>Dashboard (TODO)</div>} />
+          <Route path="*" element={<div>404</div>} />
+        </Routes>
+      </BrowserRouter>
+    </QueryClientProvider>
   )
 }
