@@ -1,14 +1,14 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { LogOut, MessageSquare, Wallet, ClipboardCheck, Inbox } from 'lucide-react'
+import { LogOut, Wallet, ClipboardCheck, Inbox } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useAuthStore } from '@/stores/auth-store'
-import { useUiStore } from '@/stores/ui-store'
+import { FloatingChatButton } from './chat/FloatingChatButton'
+import { ChatDrawer } from './chat/ChatDrawer'
 
 export function AppShell() {
   const { user, logout } = useAuthStore()
-  const setChatOpen = useUiStore((s) => s.setChatDrawerOpen)
   const nav = useNavigate()
 
   function doLogout() {
@@ -62,14 +62,8 @@ export function AppShell() {
         <Outlet />
       </main>
 
-      {/* 浮动 AI 对话按钮 — Phase 3 接入实际 drawer */}
-      <button
-        onClick={() => setChatOpen(true)}
-        className="fixed bottom-6 right-6 w-14 h-14 rounded-full bg-primary text-primary-foreground shadow-lg flex items-center justify-center hover:scale-105 transition"
-        aria-label="打开 AI 对话"
-      >
-        <MessageSquare className="w-6 h-6" />
-      </button>
+      <FloatingChatButton />
+      <ChatDrawer />
     </div>
   )
 }
