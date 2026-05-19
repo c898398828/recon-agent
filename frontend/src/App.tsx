@@ -2,9 +2,12 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Toaster } from 'sonner'
 import { useEffect } from 'react'
+
 import { useAuthStore } from '@/stores/auth-store'
 import LoginPage from '@/pages/LoginPage'
 import { AuthGuard } from '@/components/AuthGuard'
+import { AppShell } from '@/components/AppShell'
+import { RoleGuard } from '@/components/RoleGuard'
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
@@ -18,10 +21,15 @@ export default function App() {
         <Toaster />
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route path="/" element={<Navigate to="/dashboard" replace />} />
-          <Route path="/dashboard" element={
-            <AuthGuard><div className="p-8">Dashboard (TODO 2.6)</div></AuthGuard>
-          } />
+          <Route element={<AuthGuard><AppShell /></AuthGuard>}>
+            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+            <Route path="/dashboard" element={<div>Dashboard placeholder</div>} />
+            <Route path="/batches" element={<div>Batches placeholder</div>} />
+            <Route path="/batches/:batchId" element={<div>Batch detail placeholder</div>} />
+            <Route path="/approvals" element={
+              <RoleGuard role="supervisor"><div>Approvals placeholder</div></RoleGuard>
+            } />
+          </Route>
           <Route path="*" element={<div className="p-8">404</div>} />
         </Routes>
       </BrowserRouter>
