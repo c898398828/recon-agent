@@ -8,6 +8,7 @@ import LoginPage from '@/pages/LoginPage'
 import DashboardPage from '@/pages/DashboardPage'
 import BatchListPage from '@/pages/BatchListPage'
 import BatchDetailPage from '@/pages/BatchDetailPage'
+import ApprovalsPage from '@/pages/ApprovalsPage'
 import { AuthGuard } from '@/components/AuthGuard'
 import { AppShell } from '@/components/AppShell'
 import { RoleGuard } from '@/components/RoleGuard'
@@ -30,7 +31,7 @@ export default function App() {
             <Route path="/batches" element={<BatchListPage />} />
             <Route path="/batches/:batchId" element={<BatchDetailPage />} />
             <Route path="/approvals" element={
-              <RoleGuard role="supervisor"><div>Approvals placeholder</div></RoleGuard>
+              <RoleGuard role="supervisor"><ApprovalsPage /></RoleGuard>
             } />
           </Route>
           <Route path="*" element={<div className="p-8">404</div>} />
