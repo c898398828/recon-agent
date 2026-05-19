@@ -71,11 +71,28 @@ async def health():
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    # 鉴权:?token=... 解析,失败拒绝。兼容模式:无 token 默认回退到 alice
+    # (便于 wscat 调试 + 不破坏既有 e2e 测试的 FK — anonymous 不在 users 表)。
+    token = ws.query_params.get("token")
+    user_id = "alice"
+    user_role = "accountant"
+    user_name = "Alice"
+    if token:
+        try:
+            from recon_agent.shared.auth import decode_token
+            payload = decode_token(token)
+            user_id = payload["sub"]
+            user_role = payload["role"]
+            user_name = user_id.title()
+        except Exception:
+            await ws.close(code=4401)
+            return
+
     await ws.accept()
     session = SessionState(
         session_id=str(uuid.uuid4()),
         trace_id=str(uuid.uuid4()),
-        user={"id": "alice", "role": "accountant", "name": "Alice"},  # TODO: real auth
+        user={"id": user_id, "role": user_role, "name": user_name},
     )
     registry = _build_registry()
     perm = PermissionEngine(rules=_build_default_rules())
