@@ -200,3 +200,14 @@ async def ws_endpoint(ws: WebSocket):
             if not fut.done():
                 fut.cancel()
         return
+
+
+# --- SPA static (must be mounted AFTER all /api routes + /ws + /health) ---
+from pathlib import Path  # noqa: E402
+
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+if _dist.exists():
+    # html=True 让 / 不命中时回退到 index.html (SPA fallback)
+    app.mount("/", StaticFiles(directory=str(_dist), html=True), name="frontend")
