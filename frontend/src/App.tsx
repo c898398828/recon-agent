@@ -5,6 +5,7 @@ import { useEffect } from 'react'
 
 import { useAuthStore } from '@/stores/auth-store'
 import LoginPage from '@/pages/LoginPage'
+import DashboardPage from '@/pages/DashboardPage'
 import { AuthGuard } from '@/components/AuthGuard'
 import { AppShell } from '@/components/AppShell'
 import { RoleGuard } from '@/components/RoleGuard'
@@ -23,7 +24,7 @@ export default function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route element={<AuthGuard><AppShell /></AuthGuard>}>
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
-            <Route path="/dashboard" element={<div>Dashboard placeholder</div>} />
+            <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/batches" element={<div>Batches placeholder</div>} />
             <Route path="/batches/:batchId" element={<div>Batch detail placeholder</div>} />
             <Route path="/approvals" element={
