@@ -3,7 +3,7 @@ import json
 import uuid
 from decimal import Decimal
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 
 from . import ws_protocol as wp
 from .permissions import PermissionEngine, PermissionRule
@@ -222,9 +222,18 @@ async def ws_endpoint(ws: WebSocket):
 # --- SPA static (must be mounted AFTER all /api routes + /ws + /health) ---
 from pathlib import Path  # noqa: E402
 
-from fastapi.staticfiles import StaticFiles  # noqa: E402
+from fastapi.responses import FileResponse  # noqa: E402
 
 _dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if _dist.exists():
-    # html=True 让 / 不命中时回退到 index.html (SPA fallback)
-    app.mount("/", StaticFiles(directory=str(_dist), html=True), name="frontend")
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa_fallback(full_path: str):
+        # /api/* 和 /ws / /health 等已注册路由由原 handler 处理;未命中的让其 404
+        if full_path.startswith(("api/", "ws", "health")) or full_path in ("api", "ws", "health"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        # 真实静态文件(assets/* / favicon / index.html 等)
+        candidate = _dist / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        # 否则交给 React Router 处理 (/login, /batches/:id 等深链刷新)
+        return FileResponse(_dist / "index.html")
